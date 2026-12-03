@@ -13,6 +13,16 @@ variable "project" {
   default     = "taskboard"
 }
 
+variable "allowed_cidr" {
+  description = "アプリ（8080 番）に通信してよい IP。自分の PC の公開 IP に /32 を付けて渡す（例：203.0.113.5/32）。値は infra/terraform.tfvars に書く（Git には入れない）"
+  type        = string
+
+  validation {
+    condition     = can(cidrhost(var.allowed_cidr, 0)) && var.allowed_cidr != "0.0.0.0/0"
+    error_message = "allowed_cidr は「203.0.113.5/32」のような形で、自分の IP を指定してください（0.0.0.0/0 はだれからでも通信できてしまうので使えません）。"
+  }
+}
+
 variable "instance_type" {
   description = "EC2 の大きさ。t4g.micro（ARM・メモリ 1GB）が、このアプリを動かせる中でいちばん安い"
   type        = string

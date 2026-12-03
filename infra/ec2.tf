@@ -3,12 +3,22 @@
 # 使わないときは止めると、サーバーと公開 IP の料金はかからない（ディスクの料金だけ残る）
 
 # セキュリティグループ：EC2 のファイアウォール
-# 段階1では、外からの通信は1つも受けない（SSH の 22 番も開けない）。中に入るのは Session Manager を使う。
-# アプリを動かす段階で、必要なポートだけを開ける
+# 外からの通信は、自分の PC（var.allowed_cidr）から 8080 番への通信だけを受ける。
+# 画面（React）とサーバー（Spring Boot）は1つの jar にまとめて 8080 番で配信するので、開けるのは 8080 だけでよい
+# （開発用の 5173 番は本番では使わない）。SSH の 22 番は開けず、中に入るのは Session Manager を使う。
+# 段階1ではまだアプリを動かさないので、8080 番には何も応答しない
 resource "aws_security_group" "app" {
   name        = "${var.project}-app"
-  description = "EC2 for ${var.project}. No inbound in stage 1."
+  description = "EC2 for ${var.project}. Allow 8080 from my IP only."
   vpc_id      = aws_vpc.main.id
+
+  ingress {
+    description = "App (frontend and API) from my IP"
+    from_port   = 8080
+    to_port     = 8080
+    protocol    = "tcp"
+    cidr_blocks = [var.allowed_cidr]
+  }
 
   # 外への通信はすべて許可する（ソフトのインストール、Session Manager、Neon への接続に使う）
   egress {
