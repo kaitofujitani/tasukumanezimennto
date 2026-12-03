@@ -4,7 +4,7 @@
 
 AWS・Terraform・IaC を初めて使う人が読むことを前提に、言葉の意味から説明しています。
 
-> 状態：**計画**（2026-12-03 作成）。この資料は手順と考え方をまとめたもので、まだ AWS に公開はしていません。Terraform のコード（`infra/`）の追加と、実際の公開は、別の Issue で行います。今の公開先は Render と Neon です（[公開手順書](deploy.md)）。
+> 状態：**計画**（2026-12-03 作成。同日、Lightsail を使う計画から、VPC と EC2 を段階的に作る計画に変更）。まだ AWS に公開はしていません。Terraform のコードは `infra/` に段階ごとに足していきます。今の公開先は Render と Neon です（[公開手順書](deploy.md)）。
 
 ---
 
@@ -20,9 +20,16 @@ AWS・Terraform・IaC を初めて使う人が読むことを前提に、言葉�
 | **IaC**（Infrastructure as Code） | サーバーなどの構成（インフラ）を、コード（文章）で書いて管理する考え方。コードを見れば何があるか分かり、Git で変更の履歴を残せ、同じ構成を何度でも作り直せる |
 | **Terraform** | IaC の代表的な道具。「こういう状態にしたい」という完成形を `.tf` ファイルに書くと、今の状態との差を調べて、足りないものを作り、変わったものを直す |
 | **state**（ステート） | Terraform が「自分が何を作ったか」を覚えておくファイル（`terraform.tfstate`）。**パスワードなどの秘密の値もそのまま入る**ので、Git には入れない |
-| **コンテナ / Docker** | アプリを、動かすのに必要なもの（Java など）ごと1つの箱（イメージ）にまとめる仕組み。このリポジトリのルートの `Dockerfile` で、画面とサーバーを1つのイメージにしている |
-| **Lightsail** | AWS の中の、簡単で料金が定額のサービス群。その中の「コンテナサービス」に Docker のイメージを渡すと、HTTPS の URL 付きで公開してくれる |
+| **VPC** | AWS の中に作る、自分専用のネットワーク。家の LAN のようなもの |
+| **サブネット** | VPC の中を区切った区画。インターネットと直接やりとりできる「パブリックサブネット」と、できない「プライベートサブネット」がある |
+| **インターネットゲートウェイ** | VPC とインターネットをつなぐ出入口 |
+| **NAT Gateway** | プライベートサブネットからインターネットに出るための中継。**月約32ドルかかる**ので、今回は使わない |
+| **セキュリティグループ** | EC2 のファイアウォール。どこからの、どのポートへの通信を受けるかを決める |
+| **EC2** | AWS の仮想サーバー。今回はここでアプリを動かす |
+| **AMI** | EC2 の OS のイメージ。今回は Amazon Linux 2023 を使う |
+| **Session Manager** | SSH の鍵を使わずに、EC2 の中に入れる仕組み。22番ポートを開けずに済むので安全 |
 | **IAM** | AWS の「だれが何をできるか」（権限）を管理する仕組み。必要な権限だけを与える「**最小権限**」が基本 |
+| **コンテナ / Docker** | アプリを、動かすのに必要なもの（Java など）ごと1つの箱（イメージ）にまとめる仕組み。このリポジトリのルートの `Dockerfile` で、画面とサーバーを1つのイメージにしている |
 
 ### Terraform の基本のコマンド
 
@@ -37,54 +44,63 @@ AWS・Terraform・IaC を初めて使う人が読むことを前提に、言葉�
 
 ## 2. 構成と、選んだ理由
 
-### 2.1 構成
+### 2.1 構成（すべての段階が終わったとき）
 
 ```mermaid
 flowchart LR
-  B[ブラウザ<br>PC・スマホ] -- "HTTPS<br>https://〜.amazonlightsail.com" --> L[AWS Lightsail<br>コンテナサービス<br>Spring Boot + 画面]
-  L -- "DB_URL などの<br>環境変数で接続" --> N[(Neon<br>PostgreSQL<br>今のものをそのまま使う)]
-  P[開発する人のパソコン<br>Claude Code] -- "AWS CLI・Terraform" --> L
+  B[ブラウザ<br>PC・スマホ] -- "インターネット" --> IGW[インターネット<br>ゲートウェイ]
+  subgraph AWS["AWS（シドニー）"]
+    subgraph VPC["VPC 10.0.0.0/16"]
+      subgraph PUB["パブリックサブネット 10.0.1.0/24"]
+        EC2[EC2 t4g.micro<br>Docker で動かす<br>画面＋サーバー]
+      end
+    end
+    IGW --> EC2
+  end
+  EC2 -- "DB_URL などの<br>環境変数で接続" --> N[(Neon<br>PostgreSQL<br>今のものをそのまま使う)]
+  P[開発する人のパソコン<br>Claude Code] -- "AWS CLI・Terraform<br>Session Manager" --> AWS
 ```
 
-- アプリは、今と同じ `Dockerfile` でイメージを作り、**Lightsail のコンテナサービス**で動かす
-- データベースは、**今の Neon をそのまま使う**（AWS にデータベースは作らない）
-- Lightsail が HTTPS を受けて、アプリには `X-Forwarded-Proto` で「HTTPS で来た」と伝える。サーバーはこれを信じる設定（`server.forward-headers-strategy=native`）になっているので、ログインの Cookie には自動で `Secure` が付く。Render のときと同じで、サーバーのコードは変えなくてよい
+- **画面とサーバーは同じ EC2 で動かす**。今と同じ `Dockerfile` で、画面を Spring Boot の jar に入れた1つのイメージにしているので、そのまま使える。画面を S3・CloudFront に分けて置く方法もあるが、作るものが増えるので、まずはいちばん簡単な形にする
+- **データベースは、今の Neon をそのまま使う**（AWS に RDS は作らない）
+- **サブネットはパブリック1つだけ**。プライベートサブネットと NAT Gateway は作らない
+- 公開の仕上げ（HTTPS など）は、段階4で決める（3章）
 
 ### 2.2 比べたもの
 
 | 候補 | 月額の目安 | 良い点 | 採用しなかった理由 |
 |---|---|---|---|
-| **Lightsail コンテナサービス（Nano）** | 約7ドル | 料金が定額。HTTPS の URL が最初から付く。作るものが少なく、Terraform のコードも短い | （採用） |
-| EC2（仮想サーバー）＋ Docker | 約10〜12ドル（サーバー・公開 IP・ディスク） | AWS の基本で、講義でもよく出てくる。自由に設定できる | HTTPS の設定（ドメインと証明書）を自分でする必要があり、ネットワークなど作るものも多い。初めての公開には手順が多すぎる |
-| VPC ＋ ECS（Fargate）＋ ECR ＋ ALB ＋ RDS ＋ S3・CloudFront | 約70ドル〜 | 実際の会社のサービスに近い本格的な構成。講義の例でもよく使われる。画面（S3・CloudFront）とサーバーを分けて置ける | 支出上限（20ドル）を大きく超える。このアプリは画面をサーバーの jar に入れて一緒に配信する作りなので、S3・CloudFront を分ける必要もない |
-| ECS（Fargate）＋ ロードバランサー | 約25ドル〜 | 本格的な構成で、大きなサービスで使われる | ロードバランサーだけで月16ドル前後かかり、支出上限（20ドル）を超えやすい |
+| **VPC ＋ EC2（パブリックサブネット1つ）＋ Neon** | 約12〜13ドル | AWS の基本（VPC・サブネット・EC2・セキュリティグループ・IAM）を学べる。講義の内容とそろう。料金のかかる部品を入れていない | （採用） |
+| Lightsail コンテナサービス（Nano） | 約7ドル | 料金が定額。HTTPS の URL が最初から付き、作るものが少ない | 最初はこれを選んだが、講義に合わせて VPC と EC2 を学ぶために変えた |
+| VPC ＋ ECS（Fargate）＋ ECR ＋ ALB ＋ RDS ＋ S3・CloudFront ＋ NAT Gateway | 約70ドル〜 | 実際の会社のサービスに近い本格的な構成 | 支出上限（20ドル）を大きく超える。1人で使う学習用のアプリには重すぎる |
 | App Runner | — | コンテナを渡すだけで公開できる | 2026年4月30日から、新しい利用者は使えない |
 | RDS（AWS の PostgreSQL） | 約15ドル〜 | すべて AWS にそろう | 料金がかかり、上限に近づく。Neon は無料で、今のデータもそのまま使える |
 
-- 料金は 2026年12月時点で調べた目安です。使う前に [Lightsail の料金ページ](https://aws.amazon.com/lightsail/pricing/) で確かめてください
-- メモリが足りずに起動しないときは、1つ上の **Micro（1GB、約10ドル）** に変える（Terraform の `power` を `micro` にするだけ）
+- 料金は 2026年12月時点で調べた目安です。EC2（t4g.micro）約8ドル、公開 IP アドレス約3.6ドル、ディスク（8GB）約1ドル
+- このアカウントは新しい料金のしくみで作られていて、「EC2 が12か月無料」の特典はありません。代わりに、もらった**クレジットから料金が引かれる**ので、クレジットが残っているあいだは実際の支払いはありません（2026-12-03 時点の残りは約120ドル。`aws freetier get-account-plan-state --region us-east-1` で確かめられる）
+- 使わないときに EC2 を止めると、サーバーと公開 IP の料金はかからない（ディスクの料金だけ残る）
 
 ### 2.3 リージョン
 
-- 新しいしくみで作った AWS アカウント（Builder ID でログインするもの）は、**使えるリージョンが1つに決められている**ことがあります。このプロジェクトのアカウントはシドニー（`ap-southeast-2`）でした。5.4 の方法で確かめ、そのリージョンを使います
-- Neon は今シンガポールにあります。シドニーとシンガポールの間は少し時間がかかるので、表示が遅いと感じたら、Neon の新しいプロジェクトをシドニーに作って引っ越すことを検討します（あとで決める）
+- 新しいしくみで作った AWS アカウント（Builder ID でログインするもの）は、**使えるリージョンが1つに決められている**ことがあります。このプロジェクトのアカウントは**シドニー（`ap-southeast-2`）だけ**が使え、東京（`ap-northeast-1`）は AWS 側のルール（サービスコントロールポリシー）で禁止されていました（2026-12-03 に確認）
+- 日本からシドニーまでは、通信のたびに0.1秒ほどの待ち時間が加わりますが、1人で使うアプリなら気になりません
+- Neon は今シンガポールにあります。表示が遅いと感じたら、Neon の新しいプロジェクトをシドニーに作って引っ越すことを検討します（あとで決める）
 
 ---
 
-## 3. 全体の流れ
+## 3. 段階に分けて進める
 
-```mermaid
-flowchart TD
-  A[4. ツールを入れる<br>AWS CLI・Terraform・lightsailctl] --> B[5. AWS アカウントとの認証設定]
-  B --> C[6. Terraform のコードを書く<br>別の Issue]
-  C --> D[7.1 コンテナサービスを作る<br>terraform apply]
-  D --> E[7.2 イメージを作って送る<br>docker build・push-container-image]
-  E --> F[7.3 イメージを起動する<br>terraform apply]
-  F --> G[8. 公開したあとの確認]
-```
+一気にすべてを作ると、うまく動かないときに、どこが悪いのか分からなくなります。そこで、**1段ずつ作って、動くことを確かめてから次に進みます**。
 
-- 最初の1回は、上の順にすべて行う
-- 2回目からの公開し直しは、7.2 と 7.3 だけでよい
+| 段階 | 作るもの・すること | 確かめること | 状態 |
+|---|---|---|---|
+| **1** | VPC・パブリックサブネット・インターネットゲートウェイ・ルートテーブル・セキュリティグループ（外からの通信は受けない）・Session Manager 用の IAM ロール・**EC2 1台** | EC2 が起動し、Session Manager で中に入れる。Docker が動いている | コード作成済み（7章） |
+| 2 | データベースの準備。AWS には作らず、**Neon** を使う | EC2 から Neon につながる | これから |
+| 3 | アプリのイメージを EC2 に届けて動かす。セキュリティグループで必要なポートだけを開ける | ブラウザでアプリの画面が開ける | これから |
+| 4 | 公開の仕上げ（HTTPS など） | ログインして、タスクの操作ができる | これから |
+
+- 段階2〜4の詳しい手順は、その段階に進むときに、この資料に書き足す
+- それぞれの段階は、別の Issue と PR で行う
 
 ---
 
@@ -96,7 +112,7 @@ Mac で Homebrew を使う場合です。
 brew install awscli                       # AWS CLI
 brew tap hashicorp/tap
 brew install hashicorp/tap/terraform      # Terraform
-brew install aws/tap/lightsailctl         # Lightsail にイメージを送るための追加の道具
+brew install --cask session-manager-plugin  # Session Manager で EC2 の中に入るための追加の道具（段階1の確認で使う）
 ```
 
 入ったかどうかを確かめます。
@@ -104,8 +120,8 @@ brew install aws/tap/lightsailctl         # Lightsail にイメージを送る�
 ```bash
 aws --version         # aws-cli/2.32.0 以上なら、5.2 の aws login が使える
 terraform -version
-lightsailctl --version
-docker --version      # Docker Desktop を起動しておく
+session-manager-plugin --version
+docker --version      # 段階3でイメージを作るときに、Docker Desktop を起動しておく
 ```
 
 ---
@@ -121,36 +137,34 @@ CLI や Terraform が AWS を操作するには、「だれが操作している
 | **A. `aws login`（おすすめ）** | ブラウザでいつもどおり AWS にログインすると、CLI に**短い時間だけ使える**認証情報が渡される。15分ごとに自動で更新され、パソコンに長く使えるキーは残らない | 高い。キーが漏れる心配がほとんどない |
 | B. IAM ユーザーのアクセスキー | IAM ユーザーを作り、アクセスキー（ID とシークレット）を発行してパソコンに保存する | 低め。キーが漏れると、だれでもそのユーザーとして操作できてしまう（MFA でも防げない） |
 
-まず A を試し、使えなかったときだけ B にします。
+まず A を試し、使えなかったときだけ B にします。AWS もコンソールでアクセスキーを作るときに、「推奨された代替案」として `aws login` を案内しています。
 
 ### 5.2 方法 A：`aws login`
 
 ```bash
+aws configure set region ap-southeast-2   # 使うリージョンを先に決めておく
 aws login
 ```
 
 1. ブラウザが開くので、いつものメールアドレスでログインする（MFA も求められる）
-2. 「CLI へのアクセスを許可するか」と聞かれたら許可する
-3. 使うリージョンを聞かれたら、2.3 で確かめたリージョン（例：`ap-southeast-2`）を入力する
-4. 終わったら `aws logout` で認証情報を消せる
+2. 「どのアカウントで使うか」を選ぶ画面が出るので、プロジェクト（例：Golden Hour Code）を選ぶ
+3. 終わったら `aws logout` で認証情報を消せる。時間がたって切れたら、もう一度 `aws login` を実行する
 
-> **確かめた結果（2026-12-03）**：新しいしくみ（Builder ID）でログインするこのプロジェクトのアカウントでも、`aws login` は使えました。ブラウザでログインすると「どのアカウントで使うか」を選ぶ画面が出るので、プロジェクト（例：Golden Hour Code）を選びます。認証後の `aws sts get-caller-identity` の `"Arn"` は `assumed-role/AccountFullAccessRole/…` で、ルートユーザーではありません。ただし**アカウントのすべてを操作できる強い権限**なので、10章の決まりを守って使います。
-
-使えなかったときは、5.3 の方法 B にします。
+> **確かめた結果（2026-12-03）**：新しいしくみ（Builder ID）でログインするこのプロジェクトのアカウントでも、`aws login` は使えました。認証後の `aws sts get-caller-identity` の `"Arn"` は `assumed-role/AccountFullAccessRole/…` で、ルートユーザーではありません。ただし**アカウントのすべてを操作できる強い権限**なので、10章の決まりを守って使います。
 
 ### 5.3 方法 B：IAM ユーザーのアクセスキー（A が使えないとき）
 
 新しいしくみのアカウントでは、IAM ユーザーは「**プログラムからのアクセス専用**」とされています（コンソールにはログインできない）。CLI や Terraform から使うのは、まさにこの用途です。
 
 1. マネジメントコンソールで IAM を開き、「ユーザーの作成」でユーザーを作る（例：`terraform-taskboard`）
-2. 権限（ポリシー）は、必要なものだけを付ける（最小権限）。今回 Terraform で扱うのは Lightsail だけなので、Lightsail を操作できる権限に絞る
+2. 権限（ポリシー）は、必要なものだけを付ける（最小権限）
 3. 作ったユーザーの「セキュリティ認証情報」で、アクセスキーを作る（用途は「コマンドラインインターフェイス (CLI)」）
 4. 表示されたキーを、パソコンにだけ保存する
 
 ```bash
 aws configure --profile taskboard
 # AWS Access Key ID / AWS Secret Access Key：表示されたキー
-# Default region name：2.3 で確かめたリージョン
+# Default region name：ap-southeast-2
 # Default output format：json
 export AWS_PROFILE=taskboard   # このターミナルでは、このプロファイルを使う
 ```
@@ -164,9 +178,8 @@ export AWS_PROFILE=taskboard   # このターミナルでは、このプロフ�
 ### 5.4 確かめる
 
 ```bash
-aws sts get-caller-identity              # だれとしてログインしているか
-aws configure get region                 # 使うリージョン
-aws lightsail get-regions --query "regions[].name"   # Lightsail が使えるか
+aws sts get-caller-identity   # だれとしてログインしているか
+aws configure get region      # 使うリージョン
 ```
 
 - `aws sts get-caller-identity` で、アカウント ID（12桁）が出れば成功です
@@ -174,126 +187,114 @@ aws lightsail get-regions --query "regions[].name"   # Lightsail が使えるか
 
 ---
 
-## 6. Terraform で作るもの
+## 6. Terraform のコード（`infra/`）
 
-コードは、別の Issue でリポジトリの `infra/` に置く予定です。
+### 6.1 ファイルの構成
 
-### 6.1 フォルダの構成（予定）
+| ファイル | 中身 | 段階 |
+|---|---|---|
+| `main.tf` | Terraform と AWS プロバイダーの設定、リージョン、作るものすべてに付けるタグ | 1 |
+| `variables.tf` | 外から渡す値（リージョン、名前の先頭、EC2 の大きさ） | 1 |
+| `network.tf` | VPC・パブリックサブネット・インターネットゲートウェイ・ルートテーブル | 1 |
+| `ec2.tf` | セキュリティグループ・Session Manager 用の IAM ロール・EC2 | 1 |
+| `outputs.tf` | 作ったあとに表示する値（EC2 の ID、公開 IP、中に入るコマンド） | 1 |
 
-```text
-infra/
-├── main.tf          # Terraform と AWS プロバイダーの設定、リージョン
-├── lightsail.tf     # コンテナサービスと、その上で動かすイメージ
-├── variables.tf     # 外から渡す値（リージョン、イメージ、秘密の値など）
-└── outputs.tf       # 作ったあとに表示する値（公開 URL など）
-```
+段階2以降で、データベースの接続先やアプリの設定を足していきます。
 
-### 6.2 作るもの
+### 6.2 段階1で作るもの
 
 | Terraform のリソース | 作るもの | 主な設定 |
 |---|---|---|
-| `aws_lightsail_container_service` | コンテナサービス（アプリを動かす場所） | 大きさ `power = "nano"`、台数 `scale = 1` |
-| `aws_lightsail_container_service_deployment_version` | その上で動かすイメージと設定 | イメージ、環境変数、待ち受けるポート `8080`、ヘルスチェックのパス `/` |
+| `aws_vpc` | VPC | `10.0.0.0/16` |
+| `aws_internet_gateway` | インターネットゲートウェイ | — |
+| `aws_subnet` | パブリックサブネット | `10.0.1.0/24`。起動した EC2 に公開 IP を付ける |
+| `aws_route_table` ＋ `aws_route_table_association` | ルートテーブル | VPC の外あて（`0.0.0.0/0`）はインターネットゲートウェイへ |
+| `aws_security_group` | セキュリティグループ | **外からの通信は1つも受けない**（SSH の22番も開けない）。外への通信だけ許可 |
+| `aws_iam_role` ＋ `aws_iam_role_policy_attachment` ＋ `aws_iam_instance_profile` | EC2 に渡す権限 | Session Manager に必要な `AmazonSSMManagedInstanceCore` だけ |
+| `aws_instance` | EC2 | t4g.micro（ARM・メモリ 1GB）、Amazon Linux 2023、ディスク 8GB（暗号化）、IMDSv2 必須。起動時に Docker とスワップ 1GB を用意する |
 
-### 6.3 環境変数と秘密の値
+### 6.3 秘密の値（段階2から）
 
-アプリに渡す環境変数は、Render のときと同じです（[公開手順書](deploy.md) の 3章）。
-
-| 名前 | 値 | 秘密か |
-|---|---|---|
-| `DB_URL` | Neon の `jdbc:postgresql://…?sslmode=require` | — |
-| `DB_USERNAME` | Neon のユーザー名 | — |
-| `DB_PASSWORD` | Neon のパスワード | **秘密** |
-| `APP_PASSWORD` | ログインのパスワード | **秘密** |
-| `PORT` | `8080` | — |
-| `JAVA_TOOL_OPTIONS` | `-XX:MaxRAMPercentage=75` | — |
-
-- 秘密の値は `.tf` ファイルに書かず、実行するときに環境変数で渡す（`TF_VAR_` で始めると Terraform の変数になる）。Terraform の変数には `sensitive = true` を付け、画面に表示されないようにする
+データベースのパスワードなどの秘密の値は、`.tf` ファイルに書かず、実行するときに環境変数で渡します（`TF_VAR_` で始めると Terraform の変数になる）。Terraform の変数には `sensitive = true` を付け、画面に表示されないようにします。
 
 ```bash
 export TF_VAR_db_password='…'    # 値はコードやチャットに書かない
-export TF_VAR_app_password='…'
 ```
 
-- それでも、**state ファイルには秘密の値がそのまま入る**ので、state は Git に入れない。`.gitignore` に次を足す
+それでも、**state ファイルには秘密の値がそのまま入る**ので、state は Git に入れません。`.gitignore` に次を入れてあります。
 
 ```gitignore
-# Terraform（state には秘密の値が入るので Git に入れない）
 .terraform/
 *.tfstate
 *.tfstate.*
 *.tfvars
+crash.log
 ```
 
+- `.terraform.lock.hcl`（プロバイダーの版を固定するファイル）は Git に入れる
 - state はしばらく自分のパソコンにだけ置く。パソコンが壊れると state がなくなるので、慣れてきたら S3 に置く方法（リモートの state）を検討する
 
 ---
 
-## 7. 公開する
+## 7. 段階1：EC2 まで作る
 
-コンテナサービスがないとイメージを送れないので、Terraform を2回に分けて実行します。
-
-### 7.1 コンテナサービスを作る
+### 7.1 作る
 
 ```bash
 cd infra
 terraform init
-terraform plan   -target=aws_lightsail_container_service.app   # 作られるものを読む
-terraform apply  -target=aws_lightsail_container_service.app
+terraform plan    # 作られるものを読む（10個）
+terraform apply   # 読んで問題なければ yes と入力する
 ```
 
-### 7.2 イメージを作って送る
+- plan では、6.2 の表のものだけが作られることを確かめる。NAT Gateway やロードバランサーが入っていないかも見る
+- 終わると、EC2 の ID・公開 IP・中に入るコマンドが表示される（`terraform output` でも見られる）
+
+### 7.2 確かめる
 
 ```bash
-# リポジトリのルートで実行する
-docker build --platform linux/amd64 -t taskboard:latest .
-aws lightsail push-container-image \
-  --service-name taskboard --label app --image taskboard:latest
+# EC2 が動いているか
+aws ec2 describe-instances --instance-ids "$(terraform output -raw instance_id)" \
+  --query 'Reservations[].Instances[].State.Name' --output text   # running と出れば OK
+
+# Session Manager で中に入る（数分たってから。起動直後はまだつながらないことがある）
+aws ssm start-session --target "$(terraform output -raw instance_id)"
 ```
 
-- **`--platform linux/amd64` を忘れない**。Apple シリコン（M1 など）の Mac は、何も指定しないと ARM 用のイメージを作るが、Lightsail のコンテナは x86（amd64）で動くため、そのままでは起動しない
-- 送り終わると、`:taskboard.app.1` のような名前が表示される。これが Lightsail の中でのイメージの名前で、送るたびに最後の数字が増える
-
-### 7.3 イメージを起動する
+中に入れたら、次を確かめて `exit` で出ます。
 
 ```bash
-cd infra
-terraform plan  -var='image=:taskboard.app.1'
-terraform apply -var='image=:taskboard.app.1'
+docker --version          # Docker が入っている
+sudo systemctl is-active docker   # active と出れば Docker が動いている
+free -h                   # Swap が 1.0Gi になっている
 ```
 
-- 起動には数分かかる。`terraform output` で公開 URL（`https://taskboard.….amazonlightsail.com`）を確かめる
-- 2回目からは、7.2 でイメージを送り、表示された新しい名前で 7.3 を実行すれば公開し直せる
+### 7.3 止める・起動する・消す
+
+```bash
+aws ec2 stop-instances  --instance-ids "$(terraform output -raw instance_id)"   # 止める（サーバーと公開 IP の料金が止まる）
+aws ec2 start-instances --instance-ids "$(terraform output -raw instance_id)"   # 起動する（公開 IP は変わる）
+
+terraform plan -destroy   # 消えるものを読む
+terraform destroy         # 段階1で作ったものをすべて消す
+```
 
 ---
 
-## 8. 公開したあとの確認
+## 8. 段階2〜4（これから書き足す）
 
-[公開手順書](deploy.md) の 4章と同じ内容を確かめます。
-
-- 公開 URL を開き、`APP_PASSWORD` でログインできる。間違ったパスワードでは「パスワードが違います」と出る
-- タスクの登録・編集・移動・並べ替え・削除ができ、開き直しても残っている
-- うまく動かないときは、ログを見る
-
-```bash
-aws lightsail get-container-log --service-name taskboard --container-name app
-```
-
-- ログの読み方（`APP_PASSWORD にログインのパスワードを設定してください` など）は、[公開手順書](deploy.md) の 5章と同じ
+| 段階 | 予定している内容 |
+|---|---|
+| 2 | EC2 から Neon につながるかを確かめる。Neon の接続先を Terraform の変数で渡せるようにする |
+| 3 | アプリのイメージを EC2 に届ける方法を決める（例：ECR に置いて EC2 で取り込む）。Apple シリコンの Mac で作るイメージは ARM 用で、t4g（ARM）の EC2 でそのまま動く。セキュリティグループで必要なポートだけを開け、環境変数（[公開手順書](deploy.md) の 3章と同じ）を渡して起動する |
+| 4 | HTTPS をどうするか決める（例：CloudFront を前に置く）。ログインの Cookie を HTTPS で守るために必要。公開したあとの確認は [公開手順書](deploy.md) の 4章と同じ |
 
 ---
 
 ## 9. 片付けと料金
 
-- Lightsail のコンテナサービスは、**作ってから消すまで、使っていなくても料金がかかる**（Nano で月約7ドル、時間単位で計算）
-- 試し終わって止めたいときは、次で消す。Neon のデータは消えない
-
-```bash
-cd infra
-terraform plan -destroy   # 消えるものを読む
-terraform destroy
-```
-
+- EC2 は、**作ってから消すまで料金がかかる**（t4g.micro・公開 IP・ディスクで月約12〜13ドル。クレジットから引かれる）。使わないときは 7.3 の方法で止めるか、消す
+- `terraform destroy` で消しても、Neon のデータは消えない
 - 料金は、マネジメントコンソールの「請求を管理」で確かめる。アカウントには支出上限（月20ドル）を設定してある
 
 ---
@@ -304,11 +305,12 @@ terraform destroy
 
 | 種類 | 例 | 決まり |
 |---|---|---|
-| 見るだけのコマンド | `aws sts get-caller-identity`、`terraform plan`、ログを見る | AI に任せてよい |
-| 作る・変えるコマンド | `terraform apply`、`aws lightsail push-container-image` | AI が実行する前に、**plan の内容を人が読んで**から許可する |
-| 消すコマンド | `terraform destroy`、`aws lightsail delete-…` | **人が意図して頼んだときだけ**。AI が自分の判断で実行しない |
+| 見るだけのコマンド | `aws sts get-caller-identity`、`terraform plan`、`aws ec2 describe-instances` | AI に任せてよい |
+| 作る・変えるコマンド | `terraform apply`、`aws ec2 stop-instances` | AI が実行する前に、**plan の内容を人が読んで**から許可する |
+| 消すコマンド | `terraform destroy`、`aws ec2 terminate-instances` | **人が意図して頼んだときだけ**。AI が自分の判断で実行しない |
 | 秘密の値 | アクセスキー、`DB_PASSWORD`、`APP_PASSWORD` | **チャットに貼らない**。AI には「環境変数 `TF_VAR_…` に入れてある」とだけ伝える |
 
+- **一気に作らない**。段階ごとに作って確かめる（3章）。AI が大きな構成を提案してきたら、学習用に必要なものだけに絞る
 - Claude Code は、コマンドを実行する前に確認を求めてくる。内容が分からないときは許可せず、「このコマンドは何をするのか」を先に聞く
 - Terraform のコードを AI に書かせたときも、`terraform plan` の結果を人が読み、意図したものだけが作られることを確かめてから `apply` する
 
@@ -319,7 +321,9 @@ terraform destroy
 | 項目 | 内容 | いつ |
 |---|---|---|
 | `aws login` が使えるか | **確認済み（2026-12-03）**：使えた（5.2） | — |
-| 使えるリージョン | **確認済み（2026-12-03）**：シドニー（`ap-southeast-2`）で Lightsail が使えた（5.4） | — |
+| 使えるリージョン | **確認済み（2026-12-03）**：シドニーだけ。東京は使えない（2.3） | — |
+| イメージの届け方 | ECR を使うか、ほかの方法にするか（8章） | 段階3 |
+| HTTPS | CloudFront を使うか、ほかの方法にするか（8章） | 段階4 |
 | Neon の場所 | シンガポールのままか、シドニーに作り直すか（2.3） | 公開して速さを見てから |
 | state の置き場所 | パソコンのままか、S3 に置くか（6.3） | 慣れてから |
 | 公開先をどうするか | Render と AWS の両方で動かすか、どちらかにするか | AWS で動いてから |
@@ -328,9 +332,9 @@ terraform destroy
 
 ## 参考
 
-- [Amazon Lightsail の料金](https://aws.amazon.com/lightsail/pricing/)
-- [Lightsail のコンテナサービス（よくある質問）](https://docs.aws.amazon.com/lightsail/latest/userguide/amazon-lightsail-faq-containers.html)
 - [Login for AWS local development using console credentials（aws login）](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html)
+- [AWS Systems Manager Session Manager](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager.html)
+- [Session Manager プラグインのインストール](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)
+- [Amazon EC2 の料金](https://aws.amazon.com/ec2/pricing/on-demand/)
 - [AWS App Runner availability change](https://docs.aws.amazon.com/ja_jp/apprunner/latest/dg/apprunner-availability-change.html)
-- [Terraform AWS Provider：aws_lightsail_container_service](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lightsail_container_service)
-- [Terraform AWS Provider：aws_lightsail_container_service_deployment_version](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lightsail_container_service_deployment_version)
+- [Terraform AWS Provider](https://registry.terraform.io/providers/hashicorp/aws/latest/docs)
