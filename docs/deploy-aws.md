@@ -94,7 +94,7 @@ flowchart LR
 
 | 段階 | 作るもの・すること | 確かめること | 状態 |
 |---|---|---|---|
-| **1** | VPC・パブリックサブネット・インターネットゲートウェイ・ルートテーブル・セキュリティグループ（自分の PC から 8080 番だけ受ける）・Session Manager 用の IAM ロール・**EC2 1台** | EC2 が起動し、Session Manager で中に入れる。Docker が動いている | コード作成済み（7章） |
+| **1** | VPC・パブリックサブネット・インターネットゲートウェイ・ルートテーブル・セキュリティグループ（自分の PC から 8080 番だけ受ける）・Session Manager 用の IAM ロール・**EC2 1台** | EC2 が起動し、Session Manager で中に入れる。Docker が動いている | **完了**（2026-12-03。7章） |
 | 2 | データベースの準備。AWS には作らず、**Neon** を使う | EC2 から Neon につながる | これから |
 | 3 | アプリのイメージを EC2 に届けて動かす（8080 番は段階1で自分の PC にだけ開けてある） | 自分の PC のブラウザでアプリの画面が開ける | これから |
 | 4 | 公開の仕上げ（HTTPS など） | ログインして、タスクの操作ができる | これから |
@@ -249,6 +249,7 @@ export TF_VAR_db_password='…'    # 値はコードやチャットに書かな�
 *.tfstate
 *.tfstate.*
 *.tfvars
+*.tfplan
 crash.log
 ```
 
@@ -291,6 +292,26 @@ docker --version          # Docker が入っている
 sudo systemctl is-active docker   # active と出れば Docker が動いている
 free -h                   # Swap が 1.0Gi になっている
 ```
+
+session-manager-plugin がなくても、**Run Command**（コマンドを送って結果だけ受け取る仕組み）で同じことを確かめられます。
+
+```bash
+ID="$(terraform output -raw instance_id)"
+CMD=$(aws ssm send-command --instance-ids "$ID" --document-name AWS-RunShellScript \
+  --parameters 'commands=["docker --version","systemctl is-active docker","free -h"]' \
+  --query Command.CommandId --output text)
+aws ssm wait command-executed --command-id "$CMD" --instance-id "$ID"
+aws ssm get-command-invocation --command-id "$CMD" --instance-id "$ID" --query StandardOutputContent --output text
+```
+
+外からのポートの開き方は、自分の Mac から確かめます。
+
+```bash
+nc -vz -G 5 "$(terraform output -raw public_ip)" 8080   # Connection refused なら OK（EC2 まで届いている。アプリはまだ動いていない）
+nc -vz -G 5 "$(terraform output -raw public_ip)" 22     # タイムアウトすれば OK（セキュリティグループで止まっている）
+```
+
+> **確かめた結果（2026-12-03）**：`terraform apply` で10個が作られ、EC2（t4g.micro・arm64）は running になりました。Run Command で、Docker 25.0.14 が active、Swap 1.0Gi、ec2-user が docker グループに入っていること、EC2 からインターネットに出られることを確かめました。Java と Node.js は EC2 に入っていません（アプリの Docker イメージの中に入っているので、いらない）。外からは 8080 番が Connection refused、22 番がタイムアウトで、セキュリティグループのとおりでした。
 
 ### 7.3 止める・起動する・消す
 
