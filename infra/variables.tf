@@ -1,62 +1,25 @@
-# 外から渡す値（docs/deploy-aws.md の 6.3）
-# 秘密の値は .tf ファイルにも tfvars にも書かず、実行するときに環境変数で渡す
-#   export TF_VAR_db_password='…'
-#   export TF_VAR_app_password='…'
+# 外から渡す値（docs/deploy-aws.md の 6章）
+# 段階1（EC2 まで）で使うものだけを置く。データベースやアプリの値は、その段階で足す
 
 variable "region" {
-  description = "使うリージョン。新しいしくみのアカウントは使えるリージョンが決まっていることがある（このプロジェクトはシドニー）"
+  description = "使うリージョン。新しいしくみのアカウントは使えるリージョンが決まっている（このプロジェクトはシドニー。東京は使えない）"
   type        = string
   default     = "ap-southeast-2"
 }
 
-variable "service_name" {
-  description = "Lightsail のコンテナサービスの名前。公開 URL の先頭にもなる"
+variable "project" {
+  description = "作るものの名前の先頭に付ける文字。コンソールで見たときに、このアプリのものだと分かるようにする"
   type        = string
   default     = "taskboard"
 }
 
-variable "power" {
-  description = "コンテナサービスの大きさ。nano（512MB・月約7ドル）で起動しないときは micro（1GB・月約10ドル）にする"
+variable "instance_type" {
+  description = "EC2 の大きさ。t4g.micro（ARM・メモリ 1GB）が、このアプリを動かせる中でいちばん安い"
   type        = string
-  default     = "nano"
+  default     = "t4g.micro"
 
   validation {
-    condition     = contains(["nano", "micro", "small"], var.power)
-    error_message = "power は nano・micro・small のどれかにしてください（大きいほど料金が高い）。"
+    condition     = contains(["t4g.micro", "t4g.small"], var.instance_type)
+    error_message = "instance_type は t4g.micro か t4g.small にしてください（大きいほど料金が高い。t4g は ARM なので、AMI も ARM 用を使っている）。"
   }
-}
-
-variable "image" {
-  description = <<-EOT
-    動かすイメージ。aws lightsail push-container-image のあとに表示される名前（例：:taskboard.app.1）。
-    空のときはコンテナサービスだけを作り、イメージは起動しない（最初の1回、イメージを送る前に使う）
-  EOT
-  type        = string
-  default     = ""
-}
-
-variable "db_url" {
-  description = "Neon の接続先。jdbc:postgresql://<ホスト名>/<データベース名>?sslmode=require（docs/deploy.md の 2章）"
-  type        = string
-  default     = ""
-}
-
-variable "db_username" {
-  description = "Neon のユーザー名"
-  type        = string
-  default     = ""
-}
-
-variable "db_password" {
-  description = "Neon のパスワード（秘密。TF_VAR_db_password で渡す）"
-  type        = string
-  default     = ""
-  sensitive   = true
-}
-
-variable "app_password" {
-  description = "ログインのパスワード（秘密。TF_VAR_app_password で渡す）"
-  type        = string
-  default     = ""
-  sensitive   = true
 }
