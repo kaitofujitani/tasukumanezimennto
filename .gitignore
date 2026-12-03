@@ -2,3 +2,10 @@
 .env
 .env.*
 node_modules/
+
+# Terraform（state には秘密の値が入るので Git に入れない。.terraform.lock.hcl はプロバイダーの版をそろえるため入れる）
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+crash.log
