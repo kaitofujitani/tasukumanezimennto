@@ -1,0 +1,16 @@
+# terraform apply のあとに表示する値（terraform output でも見られる）
+
+output "instance_id" {
+  description = "EC2 の ID。Session Manager で中に入るときや、止める・起動するときに使う"
+  value       = aws_instance.app.id
+}
+
+output "public_ip" {
+  description = "EC2 の公開 IP アドレス（止めて起動し直すと変わる）"
+  value       = aws_instance.app.public_ip
+}
+
+output "ssm_command" {
+  description = "EC2 の中に入るコマンド（Session Manager。パソコンに session-manager-plugin が必要）"
+  value       = "aws ssm start-session --target ${aws_instance.app.id} --region ${var.region}"
+}
