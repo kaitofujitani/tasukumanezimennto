@@ -157,6 +157,22 @@ describe("ボード画面", () => {
     expect(input).toHaveFocus();
   });
 
+  it("HTTP で開いて crypto.randomUUID が使えないときも登録できる", async () => {
+    // ブラウザは HTTPS か localhost のときしか crypto.randomUUID を用意しない（AWS の EC2 に HTTP で公開したときなど）
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    const server = fakeServer();
+    const user = userEvent.setup();
+    render(<App />);
+    const todo = await todoColumn();
+
+    await user.type(within(todo).getByLabelText("未着手にカードを追加"), "HTTP のタスク{Enter}");
+
+    expect(await within(todo).findByText("HTTP のタスク")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(server.calls).toContainEqual({ method: "POST", path: "/api/tasks", body: { columnId: 1, title: "HTTP のタスク" } }),
+    );
+  });
+
   it("空白だけのタイトルは登録しない", async () => {
     const server = fakeServer();
     const user = userEvent.setup();

@@ -11,6 +11,10 @@ import { TaskDetail } from "./TaskDetail";
 export const SLOW_NOTICE_MS = 3000;
 /** エラーの帯を消すまでの時間 */
 const BANNER_MS = 5000;
+
+// 追加したタスクに、サーバーから本当の ID が返ってくるまで付けておく仮の ID の通し番号。
+// crypto.randomUUID() は HTTPS か localhost でしか使えず、HTTP で公開したとき（AWS の EC2 など）に追加できなくなるので使わない
+let tempSeq = 0;
 const SAVE_ERROR = "保存できませんでした。通信状況を確認してください";
 /** 読み込み中・読み込み失敗のお知らせ */
 const STATUS_CLASS =
@@ -102,7 +106,7 @@ export function Board({ onUnauthorized, onLoggedOut }: Props) {
   // ---- 操作 ----
 
   function add(columnId: number, title: string) {
-    const tempId = `temp-${crypto.randomUUID()}`;
+    const tempId = `temp-${Date.now()}-${++tempSeq}`;
     setTasks((ts) =>
       addTask(ts, {
         id: tempId, columnId, title, description: "", priority: "mid", due: null,
