@@ -14,7 +14,7 @@ variable "project" {
 }
 
 variable "allowed_cidr" {
-  description = "アプリ（8080 番）に通信してよい IP。自分の PC の公開 IP に /32 を付けて渡す（例：203.0.113.5/32）。値は infra/terraform.tfvars に書く（Git には入れない）"
+  description = "アプリを開いてよい IP（CloudFront Function で、これ以外からの通信を断る）。自分の PC の公開 IPv4 に /32 を付けて渡す（例：203.0.113.5/32）。値は infra/terraform.tfvars に書く（Git には入れない）"
   type        = string
 
   validation {

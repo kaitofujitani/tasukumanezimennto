@@ -3,21 +3,27 @@
 # 使わないときは止めると、サーバーと公開 IP の料金はかからない（ディスクの料金だけ残る）
 
 # セキュリティグループ：EC2 のファイアウォール
-# 外からの通信は、自分の PC（var.allowed_cidr）から 8080 番への通信だけを受ける。
+# 外からの通信は、CloudFront から 8080 番への通信だけを受ける（段階4）。ブラウザは CloudFront を通して HTTPS で開く。
+# HTTP で EC2 に直接つなぐ道はふさぐ。家の IP 以外を断るのは CloudFront Function（cloudfront.tf）で行う。
 # 画面（React）とサーバー（Spring Boot）は1つの jar にまとめて 8080 番で配信するので、開けるのは 8080 だけでよい
 # （開発用の 5173 番は本番では使わない）。SSH の 22 番は開けず、中に入るのは Session Manager を使う。
-# 段階1ではまだアプリを動かさないので、8080 番には何も応答しない
+# CloudFront が EC2 につなぐときに使う IP の一覧（AWS が管理していて、自動で更新される）
+data "aws_ec2_managed_prefix_list" "cloudfront" {
+  name = "com.amazonaws.global.cloudfront.origin-facing"
+}
+
 resource "aws_security_group" "app" {
-  name        = "${var.project}-app"
+  name = "${var.project}-app"
+  # 説明を変えるとセキュリティグループが作り直しになり、EC2 についたまま消せずに止まるので、作ったときのままにする
   description = "EC2 for ${var.project}. Allow 8080 from my IP only."
   vpc_id      = aws_vpc.main.id
 
   ingress {
-    description = "App (frontend and API) from my IP"
-    from_port   = 8080
-    to_port     = 8080
-    protocol    = "tcp"
-    cidr_blocks = [var.allowed_cidr]
+    description     = "App (frontend and API) from CloudFront"
+    from_port       = 8080
+    to_port         = 8080
+    protocol        = "tcp"
+    prefix_list_ids = [data.aws_ec2_managed_prefix_list.cloudfront.id]
   }
 
   # 外への通信はすべて許可する（ソフトのインストール、Session Manager、Neon への接続に使う）

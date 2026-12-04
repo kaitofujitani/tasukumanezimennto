@@ -24,6 +24,12 @@ umask 077
   echo "APP_PASSWORD=$(param APP_PASSWORD)"
   # メモリが 1GB しかないので、Java が使うメモリの上限を決める（Render のときと同じ）
   echo "JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75"
+  # CloudFront が付けて送るヘッダー CloudFront-Forwarded-Proto（https）を見て、HTTPS で来たと判断させる（Cookie に Secure が付く）。
+  # CloudFront は X-Forwarded-Proto を送らないので、見るヘッダーの名前を変える。
+  # Tomcat は標準では社内向けの IP からの値しか信じないが、CloudFront の IP は公開の IP なので、すべて信じる設定にする。
+  # 8080 番にはセキュリティグループで CloudFront からしかつなげないので、ほかの人が値をごまかすことはできない
+  echo "SERVER_TOMCAT_REMOTEIP_PROTOCOLHEADER=CloudFront-Forwarded-Proto"
+  echo "SERVER_TOMCAT_REMOTEIP_INTERNALPROXIES=.*"
 } > "$ENV_FILE.tmp"
 mv "$ENV_FILE.tmp" "$ENV_FILE"
 echo "接続情報を $ENV_FILE に書きました"
