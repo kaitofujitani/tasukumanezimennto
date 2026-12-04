@@ -84,7 +84,7 @@ flowchart LR
 
 - 新しいしくみで作った AWS アカウント（Builder ID でログインするもの）は、**使えるリージョンが1つに決められている**ことがあります。このプロジェクトのアカウントは**シドニー（`ap-southeast-2`）だけ**が使え、東京（`ap-northeast-1`）は AWS 側のルール（サービスコントロールポリシー）で禁止されていました（2026-12-03 に確認）
 - 日本からシドニーまでは、通信のたびに0.1秒ほどの待ち時間が加わりますが、1人で使うアプリなら気になりません
-- Neon は今シンガポールにあります。表示が遅いと感じたら、Neon の新しいプロジェクトをシドニーに作って引っ越すことを検討します（あとで決める）
+- Neon も EC2 と同じ**シドニー**に置きます。離れていると、データベースとやりとりするたびに待ち時間が加わるためです（8.3）
 
 ---
 
@@ -95,8 +95,8 @@ flowchart LR
 | 段階 | 作るもの・すること | 確かめること | 状態 |
 |---|---|---|---|
 | **1** | VPC・パブリックサブネット・インターネットゲートウェイ・ルートテーブル・セキュリティグループ（自分の PC から 8080 番だけ受ける）・Session Manager 用の IAM ロール・**EC2 1台** | EC2 が起動し、Session Manager で中に入れる。Docker が動いている | **完了**（2026-12-03。7章） |
-| 2 | データベースの準備。AWS には作らず、**Neon** を使う | EC2 から Neon につながる | これから |
-| 3 | アプリのイメージを EC2 に届けて動かす（8080 番は段階1で自分の PC にだけ開けてある） | 自分の PC のブラウザでアプリの画面が開ける | これから |
+| 2 | データベースの準備。AWS には作らず、**Neon** を使う | EC2 から Neon につながる | **完了**（段階3にまとめた。8章） |
+| 3 | アプリのイメージを ECR に置き、EC2 で動かす。接続情報は Parameter Store から渡す | 自分の PC のブラウザでアプリを開き、ログインしてタスクを保存できる | **完了**（2026-12-05。8章） |
 | 4 | 公開の仕上げ（HTTPS など） | ログインして、タスクの操作ができる | これから |
 
 - 段階2〜4の詳しい手順は、その段階に進むときに、この資料に書き足す
@@ -196,8 +196,10 @@ aws configure get region      # 使うリージョン
 | `main.tf` | Terraform と AWS プロバイダーの設定、リージョン、作るものすべてに付けるタグ | 1 |
 | `variables.tf` | 外から渡す値（リージョン、名前の先頭、通信を許可する自分の IP、EC2 の大きさ） | 1 |
 | `network.tf` | VPC・パブリックサブネット・インターネットゲートウェイ・ルートテーブル | 1 |
-| `ec2.tf` | セキュリティグループ・Session Manager 用の IAM ロール・EC2 | 1 |
-| `outputs.tf` | 作ったあとに表示する値（EC2 の ID、公開 IP、中に入るコマンド） | 1 |
+| `ec2.tf` | セキュリティグループ・Session Manager 用の IAM ロール（段階3で ECR を読む権限を追加）・EC2 | 1・3 |
+| `ecr.tf` | イメージの置き場所（ECR） | 3 |
+| `outputs.tf` | 作ったあとに表示する値（EC2 の ID、公開 IP、中に入るコマンド、ECR の URL） | 1・3 |
+| `scripts/` | 公開するスクリプト（`deploy.sh`・`start-app.sh`。8.5） | 3 |
 
 段階2以降で、データベースの接続先やアプリの設定を足していきます。
 
@@ -325,20 +327,120 @@ terraform destroy         # 段階1で作ったものをすべて消す
 
 ---
 
-## 8. 段階2〜4（これから書き足す）
+## 8. 段階3：アプリを動かす（段階2の Neon への接続もここで行う）
+
+段階2（EC2 から Neon につながるか）は、アプリを起動すればつながるかどうかがログで分かるので、段階3にまとめました。
+
+### 8.1 全体の流れ
+
+```mermaid
+flowchart LR
+  M[Mac<br>docker build] -- push --> E[ECR<br>イメージの置き場所]
+  E -- pull --> C[EC2<br>docker run（8080 番）]
+  P[Parameter Store<br>接続情報（暗号化）] -- 起動のときに読む --> C
+  C -- "DB_URL など" --> N[(Neon<br>シドニー)]
+  B[自分の PC のブラウザ] -- "http://〈EC2 の IP〉:8080" --> C
+```
+
+| 講義 | このプロジェクト | 理由 |
+|---|---|---|
+| EC2 に Java・Node.js・Nginx を入れる | 入れない。Docker だけ | 必要なものはイメージの中に入っている |
+| 画面とサーバーを別々に公開する | 1つのイメージで、8080 番から両方出す | Dockerfile が画面とサーバーを1つの jar にまとめる（Render と同じ） |
+| `application-production.yml` を作る | 作らない。環境変数で切り替える | `application.properties` が `DB_URL` などの環境変数を読む作りになっている |
+| RDS を作る | 作らない。Neon を使う | RDS は月15〜20ドルかかる。Neon は無料 |
+
+### 8.2 Terraform で足したもの
+
+| ファイル | 作るもの | 主な設定 |
+|---|---|---|
+| `ecr.tf` | ECR のリポジトリ `taskboard` | push したときに脆弱性を調べる。最新の3つだけ残し、古いイメージは自動で消す。`terraform destroy` のときは、イメージが残っていても消せる |
+| `ec2.tf` | EC2 のロールに `AmazonEC2ContainerRegistryReadOnly` | ECR からイメージを読むだけの権限。Parameter Store を読む権限は、もとの `AmazonSSMManagedInstanceCore` に入っている |
+| `outputs.tf` | `ecr_repository_url` | `docker push` の宛先 |
+
+料金は、ECR に置くイメージの分（月数円）だけ増えます。
+
+### 8.3 Neon の準備（シドニー）
+
+- Neon は、作ったあとで場所を変えられません。最初はオハイオ（`us-east-2`）にありましたが、EC2（シドニー）と離れていて1つの操作に1秒前後かかったので、**シドニー（`aws-ap-southeast-2`）に新しいプロジェクトを作りました**。前のプロジェクトは残してあります
+- Neon の画面の「パスワードを表示」がエラーになったので、Neon の公式のコマンド `neonctl` を使いました
+
+```bash
+npx neonctl auth                                  # ブラウザで許可する
+npx neonctl projects create --org-id <組織の ID> --name taskboard-sydney --region-id aws-ap-southeast-2
+```
+
+### 8.4 接続情報を Parameter Store に入れる
+
+接続情報は、AWS の Parameter Store に**暗号化（SecureString）して**置きます。Terraform では入れません（state にパスワードがそのまま残るため）。
+
+| 名前 | 中身 |
+|---|---|
+| `/taskboard/DB_HOST` | Neon のホスト名（`-pooler` が付かないもの） |
+| `/taskboard/DB_NAME` | データベース名（`neondb`） |
+| `/taskboard/DB_USERNAME` | ユーザー名 |
+| `/taskboard/DB_PASSWORD` | Neon のパスワード |
+| `/taskboard/APP_PASSWORD` | アプリのログインのパスワード |
+
+自分で入れるときは、値が画面と履歴に残らないように `read` で入力します（zsh）。
+
+```zsh
+read "DB_HOST?Neon のホスト名: "
+read "DB_NAME?データベース名: "
+read "DB_USERNAME?ユーザー名: "
+read -s "DB_PASSWORD?Neon のパスワード（表示されません）: "; echo
+read -s "APP_PASSWORD?アプリのログインのパスワード（表示されません）: "; echo
+for k in DB_HOST DB_NAME DB_USERNAME DB_PASSWORD APP_PASSWORD; do
+  aws ssm put-parameter --name "/taskboard/$k" --type SecureString --value "${(P)k}" --overwrite --region ap-southeast-2 >/dev/null && echo "$k OK"
+done
+unset DB_PASSWORD APP_PASSWORD
+```
+
+入ったかは、値を出さずに名前だけで確かめます：`aws ssm describe-parameters --parameter-filters Key=Name,Option=BeginsWith,Values=/taskboard/ --query 'Parameters[].Name'`
+
+### 8.5 公開する（公開し直すときも同じ）
+
+Docker Desktop を起動し、EC2 を起動してから、リポジトリのルートで実行します。
+
+```bash
+bash infra/scripts/deploy.sh
+```
+
+| スクリプト | どこで動くか | すること |
+|---|---|---|
+| [`infra/scripts/deploy.sh`](../infra/scripts/deploy.sh) | Mac | ARM 用のイメージを作る → ECR に送る（タグは `latest` とコミットの ID）→ Run Command で EC2 に `start-app.sh` を実行させる |
+| [`infra/scripts/start-app.sh`](../infra/scripts/start-app.sh) | EC2（root） | Parameter Store から接続情報を読み、root だけが読める `/etc/taskboard.env` に書く → イメージを取ってくる → `docker run -d --restart unless-stopped -p 8080:8080 --env-file …` で起動し直す |
+
+- `--restart unless-stopped` なので、EC2 を止めて起動し直すと、アプリも自動で起動する（公開 IP は変わる）
+- `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75` で、Java が使うメモリに上限を付けている（メモリが 1GB のため）
+- zsh では `$REPO:latest` の `:l` が「小文字にする」という意味に読まれる。`${REPO}:latest` と書く
+
+### 8.6 確かめる
+
+```bash
+docker logs taskboard   # EC2 の中で（Run Command でも見られる）。Tomcat started on port 8080 が出れば起動している
+```
+
+- ブラウザで `http://<EC2 の IP>:8080` を開き、`APP_PASSWORD` でログインする。「保護されていない通信」と出るのは HTTP だから（HTTPS は段階4）
+- タスクを登録し、ページを読み込み直しても残っているかを確かめる
+- 開けるのは、セキュリティグループで許可した自分の IP からだけ。スマホは、家の Wi-Fi につないだときだけ開ける
+
+> **確かめた結果（2026-12-05）**：EC2 から Neon（シドニー）につながり、PostgreSQL は 18 でした（開発用の `compose.yaml` とそろっている）。起動のときに Flyway がテーブルを作り、約20秒で起動しました。メモリは 910MB 中 約520MB を使い、スワップは使っていません。ブラウザでログインし、タスクを登録して、読み込み直しても残ることを確かめました。速さは、データベースを使う API もファイルも約0.6秒で、これは日本 ↔ シドニーの通信の時間です（Neon がオハイオにあったときは、これにデータベースの待ち時間が加わっていた）。
+
+> **HTTP で公開したときに見つかった不具合**：画面の「追加」を押しても何も起きませんでした。仮の ID に使っていた `crypto.randomUUID()` は、ブラウザが HTTPS か localhost のときしか使えないためです（手元や Render では気づかなかった）。#95 で直しました。
+
+### 8.7 段階4（これから）
 
 | 段階 | 予定している内容 |
 |---|---|
-| 2 | EC2 から Neon につながるかを確かめる。Neon の接続先を Terraform の変数で渡せるようにする |
-| 3 | アプリのイメージを EC2 に届ける方法を決める（例：ECR に置いて EC2 で取り込む）。Apple シリコンの Mac で作るイメージは ARM 用で、t4g（ARM）の EC2 でそのまま動く。8080 番で起動し（セキュリティグループは段階1で自分の IP にだけ開けてある）、環境変数（[公開手順書](deploy.md) の 3章と同じ）を渡して起動する |
-| 4 | HTTPS をどうするか決める（例：CloudFront を前に置く）。ログインの Cookie を HTTPS で守るために必要。公開したあとの確認は [公開手順書](deploy.md) の 4章と同じ |
+| 4 | HTTPS をどうするか決める（例：CloudFront を前に置く）。ログインのパスワードと Cookie を、通信の途中で見られないようにするために必要。公開したあとの確認は [公開手順書](deploy.md) の 4章と同じ |
 
 ---
 
 ## 9. 片付けと料金
 
 - EC2 は、**作ってから消すまで料金がかかる**（t4g.micro・公開 IP・ディスクで月約12〜13ドル。クレジットから引かれる）。使わないときは 7.3 の方法で止めるか、消す
-- `terraform destroy` で消しても、Neon のデータは消えない
+- `terraform destroy` で消しても、Neon のデータと Parameter Store の接続情報は消えない（Parameter Store は Terraform で作っていないため。消すときは `aws ssm delete-parameters`）
+- ECR のイメージの保存料は月数円。Parameter Store（標準）は無料
 - 料金は、マネジメントコンソールの「請求を管理」で確かめる。アカウントには支出上限（月20ドル）を設定してある
 
 ---
@@ -352,7 +454,7 @@ terraform destroy         # 段階1で作ったものをすべて消す
 | 見るだけのコマンド | `aws sts get-caller-identity`、`terraform plan`、`aws ec2 describe-instances` | AI に任せてよい |
 | 作る・変えるコマンド | `terraform apply`、`aws ec2 stop-instances` | AI が実行する前に、**plan の内容を人が読んで**から許可する |
 | 消すコマンド | `terraform destroy`、`aws ec2 terminate-instances` | **人が意図して頼んだときだけ**。AI が自分の判断で実行しない |
-| 秘密の値 | アクセスキー、`DB_PASSWORD`、`APP_PASSWORD` | **チャットに貼らない**。AI には「環境変数 `TF_VAR_…` に入れてある」とだけ伝える |
+| 秘密の値 | アクセスキー、`DB_PASSWORD`、`APP_PASSWORD` | **チャットに貼らない**。AI には「環境変数 `TF_VAR_…` や Parameter Store に入れてある」とだけ伝える。AI に扱わせるときも、画面に出さずに直接 Parameter Store に渡させる |
 
 - **一気に作らない**。段階ごとに作って確かめる（3章）。AI が大きな構成を提案してきたら、学習用に必要なものだけに絞る
 - Claude Code は、コマンドを実行する前に確認を求めてくる。内容が分からないときは許可せず、「このコマンドは何をするのか」を先に聞く
@@ -366,9 +468,9 @@ terraform destroy         # 段階1で作ったものをすべて消す
 |---|---|---|
 | `aws login` が使えるか | **確認済み（2026-12-03）**：使えた（5.2） | — |
 | 使えるリージョン | **確認済み（2026-12-03）**：シドニーだけ。東京は使えない（2.3） | — |
-| イメージの届け方 | ECR を使うか、ほかの方法にするか（8章） | 段階3 |
-| HTTPS | CloudFront を使うか、ほかの方法にするか（8章） | 段階4 |
-| Neon の場所 | シンガポールのままか、シドニーに作り直すか（2.3） | 公開して速さを見てから |
+| イメージの届け方 | **決定（2026-12-04）**：ECR に置き、Run Command で EC2 に取り込ませる（8.5） | — |
+| HTTPS | CloudFront を使うか、ほかの方法にするか（8.7） | 段階4 |
+| Neon の場所 | **決定（2026-12-05）**：シドニーに作り直した（8.3） | — |
 | state の置き場所 | パソコンのままか、S3 に置くか（6.4） | 慣れてから |
 | 公開先をどうするか | Render と AWS の両方で動かすか、どちらかにするか | AWS で動いてから |
 

@@ -14,3 +14,8 @@ output "ssm_command" {
   description = "EC2 の中に入るコマンド（Session Manager。パソコンに session-manager-plugin が必要）"
   value       = "aws ssm start-session --target ${aws_instance.app.id} --region ${var.region}"
 }
+
+output "ecr_repository_url" {
+  description = "イメージの置き場所（ECR）の URL。docker push の宛先になる"
+  value       = aws_ecr_repository.app.repository_url
+}
