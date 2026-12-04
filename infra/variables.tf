@@ -1,4 +1,4 @@
-# 外から渡す値（docs/deploy-aws.md の 6章）
+# 外から渡す値（docs/infra.md）
 # 段階1（EC2 まで）で使うものだけを置く。データベースやアプリの値は、その段階で足す
 
 variable "region" {
