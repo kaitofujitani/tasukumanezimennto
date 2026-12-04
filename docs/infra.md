@@ -3,7 +3,7 @@
 サーバー版を AWS で動かしている環境の構成と、主な設定、運用のしかたをまとめた資料です。
 Terraform のコードは書き写していません。正確な値は [`infra/`](../infra/) の `.tf` ファイルを見てください（値は変わることがあるため、この資料には設計の要点だけを書きます）。
 
-> 状態：2026-12-05 時点。段階3（EC2 でアプリを動かす）まで完了。HTTPS はまだ（[9章](#9-残っている課題)）。
+> 状態：2026-12-05 時点。段階4（CloudFront で HTTPS にする）まで完了。
 
 ---
 
@@ -25,7 +25,8 @@ Terraform のコードは書き写していません。正確な値は [`infra/`
 
 ```mermaid
 flowchart LR
-  B[自分の PC のブラウザ] -- "HTTP 8080<br>（自分の IP だけ許可）" --> IGW[インターネット<br>ゲートウェイ]
+  B[自分の PC のブラウザ] -- "HTTPS" --> CF["CloudFront<br>＋ Function（家の IP 以外は断る）"]
+  CF -- "HTTP 8080<br>（CloudFront からだけ許可）" --> IGW[インターネット<br>ゲートウェイ]
   subgraph AWS["AWS（シドニー ap-southeast-2）"]
     subgraph VPC["VPC"]
       subgraph PUB["パブリックサブネット（1つ）"]
@@ -46,6 +47,7 @@ flowchart LR
   M -- "deploy.sh" --> SSM
 ```
 
+- ブラウザは CloudFront に HTTPS でつなぐ（`https://〈ランダムな名前〉.cloudfront.net`。証明書は CloudFront のもの）。CloudFront から EC2 までは AWS の中の通信で、HTTP で送る
 - 画面とサーバーは同じ EC2 で、1つのコンテナとして動かす
 - データベースは AWS に作らず（RDS は使わない）、Neon を使う。EC2 と同じシドニーに置いて、待ち時間を減らしている
 - プライベートサブネット・NAT Gateway・ロードバランサーは作らない（料金を抑えるため。[4章](#4-この構成にした理由)）
@@ -59,7 +61,9 @@ flowchart LR
 |---|---|---|---|
 | 場所 | リージョン | シドニー（`ap-southeast-2`）。このアカウントは東京を使えない | Terraform（変数） |
 | ネットワーク | VPC・パブリックサブネット1つ・インターネットゲートウェイ・ルートテーブル | VPC の外あての通信はインターネットゲートウェイへ。サブネットで起動した EC2 に公開 IP を付ける | Terraform（`network.tf`） |
-| ファイアウォール | セキュリティグループ | 受けるのは**自分の PC の IP から 8080 番だけ**。外への通信はすべて許可 | Terraform（`ec2.tf`） |
+| HTTPS の入口 | CloudFront | `http://` で来たら `https://` に移す。キャッシュはしない（`Managed-CachingDisabled`）。ヘッダー・Cookie は Host 以外すべて EC2 に送る（`Managed-AllViewerExceptHostHeader`）。IPv6 は受けない。日本を含む地域の拠点だけ使う（`PriceClass_200`） | Terraform（`cloudfront.tf`） |
+| 開ける人の制限 | CloudFront Function | リクエストのたびに、見ている人の IP が `allowed_cidr` か確かめ、違えば 403 で断る | Terraform（`cloudfront.tf`） |
+| ファイアウォール | セキュリティグループ | 受けるのは **CloudFront からの 8080 番だけ**（AWS が管理する CloudFront の IP の一覧 `com.amazonaws.global.cloudfront.origin-facing` を使う）。外への通信はすべて許可 | Terraform（`ec2.tf`） |
 | サーバー | EC2 | t4g.micro（ARM・メモリ 1GB）、Amazon Linux 2023。起動時に Docker とスワップを用意する。ディスクは暗号化。メタデータは IMDSv2 だけ | Terraform（`ec2.tf`） |
 | 権限 | EC2 の IAM ロール | Session Manager・Parameter Store の読み取り（`AmazonSSMManagedInstanceCore`）と、ECR の読み取りだけ（`AmazonEC2ContainerRegistryReadOnly`） | Terraform（`ec2.tf`） |
 | イメージ | ECR | push したときに脆弱性を調べる。古いイメージは自動で消し、新しいものを数個だけ残す | Terraform（`ecr.tf`） |
@@ -67,19 +71,22 @@ flowchart LR
 | データベース | Neon | シドニー、PostgreSQL 18（開発用の `compose.yaml` とそろえている） | Neon の CLI（`neonctl`） |
 | 共通 | タグ | Terraform で作るものすべてに `Project=taskboard`・`ManagedBy=terraform` を付ける | Terraform（`main.tf`） |
 
-- 料金の目安は月12〜13ドル（EC2・公開 IP・ディスク）。AWS のクレジットから引かれる。アカウントには支出上限（月20ドル）を設定してある
+- 料金の目安は月12〜13ドル（EC2・公開 IP・ディスク）。CloudFront は毎月の無料枠（転送 1TB・リクエスト1,000万回・Function 200万回）に収まる。AWS のクレジットから引かれる。アカウントには支出上限（月20ドル）を設定してある
 - EC2 を止めると、サーバーと公開 IP の料金はかからない（ディスクの料金だけ残る）。起動し直すと公開 IP が変わる
 
 ### 3.1 通信の決まり（ポート）
 
 | ポート | 開けるか | 理由 |
 |---|---|---|
-| 8080 | 自分の IP（`/32`）からだけ | 画面と API を1つの jar で配信している |
+| 443（HTTPS） | CloudFront が受ける | ブラウザが開く入口。家の IP 以外は CloudFront Function が断る |
+| 8080 | CloudFront からだけ | 画面と API を1つの jar で配信している。HTTP で EC2 に直接つなぐことはできない |
 | 5173 | 開けない | Vite の開発用。本番では画面はビルドして jar に入っている |
 | 22（SSH） | 開けない | 中に入るのは Session Manager |
 
-- 許可する IP は Terraform の変数 `allowed_cidr` で渡す。値は `infra/terraform.tfvars` に書き、Git には入れない。`0.0.0.0/0`（だれからでも）は変数のチェックで受け付けない
-- 家の IP が変わったら、`terraform.tfvars` を書き換えて `terraform apply` する（セキュリティグループのルールだけが変わる）
+- 開いてよい IP は Terraform の変数 `allowed_cidr` で渡し、CloudFront Function の中に埋め込む。値は `infra/terraform.tfvars` に書き、Git には入れない。`0.0.0.0/0`（だれからでも）は変数のチェックで受け付けない
+- 家の IP が変わったら、`terraform.tfvars` を書き換えて `terraform apply` する（CloudFront Function だけが変わる）
+- セキュリティグループでは家の IP を見分けられない（CloudFront から EC2 への通信は CloudFront の IP から届くため）。そのため、断るのは CloudFront Function で行う
+- アプリには、CloudFront が付けるヘッダー `CloudFront-Forwarded-Proto` を見て HTTPS で来たと判断させている（`start-app.sh` で Tomcat の設定を環境変数で渡す）。これでログインの Cookie に Secure（HTTPS のときだけ送る印）が付く。CloudFront は `X-Forwarded-Proto` を送らない
 
 ---
 
@@ -104,7 +111,8 @@ infra/
 ├── network.tf            VPC・パブリックサブネット・インターネットゲートウェイ・ルートテーブル
 ├── ec2.tf                セキュリティグループ・IAM ロール・EC2
 ├── ecr.tf                ECR とイメージの自動削除のルール
-├── outputs.tf            apply のあとに表示する値（EC2 の ID、公開 IP、中に入るコマンド、ECR の URL）
+├── cloudfront.tf         CloudFront（HTTPS の入口）と、家の IP 以外を断る CloudFront Function
+├── outputs.tf            apply のあとに表示する値（アプリの URL、EC2 の ID、公開 IP、中に入るコマンド、ECR の URL）
 ├── .terraform.lock.hcl   プロバイダーの版の固定（Git に入れる）
 └── scripts/
     ├── deploy.sh         Mac で動かす：イメージを作って ECR に送り、EC2 にアプリを起動し直させる
@@ -116,7 +124,7 @@ Git に入れないもの（`.gitignore` で除外）：
 | ファイル | 理由 |
 |---|---|
 | `terraform.tfstate`・`*.tfstate.*` | Terraform が作ったものの記録。秘密の値もそのまま入る。今は自分の Mac にだけ置いている |
-| `terraform.tfvars` | 許可する自分の IP |
+| `terraform.tfvars` | アプリを開いてよい自分の IP |
 | `*.tfplan`・`.terraform/` | plan の結果と、ダウンロードしたプロバイダー |
 
 ---
@@ -152,14 +160,15 @@ bash infra/scripts/deploy.sh # Docker Desktop と EC2 を起動してから、�
 - イメージのタグは `latest` とコミットの ID の2つを付ける
 - コンテナは `--restart unless-stopped` で動かすので、EC2 を起動し直すとアプリも自動で起動する
 - メモリが 1GB なので、`JAVA_TOOL_OPTIONS` で Java のメモリに上限を付けている
-- 起動したかは EC2 の中で `docker logs taskboard` を見る。ブラウザでは `http://<EC2 の公開 IP>:8080`（`terraform -chdir=infra output public_ip`）
+- 起動したかは EC2 の中で `docker logs taskboard` を見る。ブラウザでは `terraform -chdir=infra output app_url` の URL（`https://〜.cloudfront.net`）を開く
 
 ### 7.2 よく使うコマンド
 
 | すること | コマンド |
 |---|---|
 | 構成を変える | `terraform -chdir=infra plan` で読んでから `terraform -chdir=infra apply` |
-| EC2 を止める・起動する | `aws ec2 stop-instances` / `aws ec2 start-instances`（`--instance-ids` は `terraform output instance_id`） |
+| EC2 を止める | `aws ec2 stop-instances --instance-ids "$(terraform -chdir=infra output -raw instance_id)"` |
+| EC2 を起動する | `aws ec2 start-instances …` のあと、**`terraform -chdir=infra apply`** をする。起動し直すと EC2 の公開 DNS 名が変わるので、CloudFront の送り先を直す必要がある（数分かかる）。アプリは自動で起動する |
 | EC2 の中に入る | `terraform -chdir=infra output ssm_command` で出るコマンド（session-manager-plugin が必要） |
 | 接続情報の名前を確かめる | `aws ssm describe-parameters`（値は出さない） |
 | すべて消す | `terraform -chdir=infra plan -destroy` で読んでから `destroy`。Parameter Store と Neon は残るので、要らなければ別に消す |
@@ -181,8 +190,9 @@ bash infra/scripts/deploy.sh # Docker Desktop と EC2 を起動してから、�
 
 | 項目 | 内容 |
 |---|---|
-| HTTPS | 今は HTTP なので、ログインのパスワードと Cookie が暗号化されない。CloudFront を前に置くなどを検討する（段階4） |
-| 開ける範囲 | 自分の IP からだけなので、外出先やモバイル回線のスマホからは開けない |
+| 開ける範囲 | 家の IP からだけなので、外出先やモバイル回線のスマホからは開けない |
+| EC2 を起動し直したとき | CloudFront の送り先（EC2 の公開 DNS 名）が変わるので、`terraform apply` が要る。手間を減らすなら Elastic IP（固定の IP。止めているあいだも月3.6ドルほどかかる）を検討する |
+| CloudFront の前で守る | 別の人が自分の CloudFront から、この EC2 につなぐことはできてしまう（セキュリティグループは CloudFront 全体を許可しているため）。ログインのパスワードで守っている。気になるなら、CloudFront が付ける秘密のヘッダーをアプリで確かめる |
 | state の置き場所 | Mac にだけある。なくすと Terraform で管理できなくなるので、S3 に置くことを検討する |
 | 公開先 | Render と AWS の両方を続けるか、どちらかにするか |
 
@@ -191,6 +201,7 @@ bash infra/scripts/deploy.sh # Docker Desktop と EC2 を起動してから、�
 - 2026-12-03：Lightsail を使う計画から、VPC と EC2 を段階的に作る計画に変更。東京リージョンが使えないことが分かり、シドニーにした。段階1（EC2 まで）を作成
 - 2026-12-05：段階3（ECR・Parameter Store・EC2 でアプリを動かす）を完了。Neon をオハイオからシドニーに作り直した（1つの操作に1秒前後かかっていたため）
 - HTTP で開くと `crypto.randomUUID()` が使えずタスクを追加できない不具合が見つかり、#95 で直した
+- 2026-12-05：段階4（CloudFront で HTTPS にする）を完了。家の IP 以外は CloudFront Function で断り、セキュリティグループは CloudFront からだけ受けるようにした。最初は CloudFront から `X-Forwarded-Proto` を送る設定にしたが届かず、CloudFront が付ける `CloudFront-Forwarded-Proto` をアプリに見させるようにした
 
 ---
 

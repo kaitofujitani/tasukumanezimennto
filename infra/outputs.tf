@@ -5,8 +5,13 @@ output "instance_id" {
   value       = aws_instance.app.id
 }
 
+output "app_url" {
+  description = "アプリの URL（CloudFront・HTTPS）。家の IP（allowed_cidr）からだけ開ける"
+  value       = "https://${aws_cloudfront_distribution.app.domain_name}"
+}
+
 output "public_ip" {
-  description = "EC2 の公開 IP アドレス（止めて起動し直すと変わる）"
+  description = "EC2 の公開 IP アドレス（止めて起動し直すと変わる。ブラウザからは直接つなげない）"
   value       = aws_instance.app.public_ip
 }
 
