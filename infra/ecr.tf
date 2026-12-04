@@ -1,4 +1,4 @@
-# ECR：アプリの Docker イメージの置き場所（docs/deploy-aws.md の 8章・段階3）
+# ECR：アプリの Docker イメージの置き場所（docs/infra.md）
 # Mac で作ったイメージをここに push し、EC2 で pull して動かす。
 # 料金は保存しているイメージの大きさの分だけ（1GB で月0.1ドル）。古いイメージは自動で消して、最新の3つだけ残す
 resource "aws_ecr_repository" "app" {
