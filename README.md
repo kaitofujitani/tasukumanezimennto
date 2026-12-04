@@ -43,7 +43,7 @@
 | | Gradle（ビルドツール） |
 | データベース | PostgreSQL（開発は Docker、本番は Neon） |
 | 開発ツール | Node.js・npm（パッケージ管理）・Git・GitHub |
-| 公開 | Docker（画面とサーバーを1つの jar にまとめる）・Render・AWS（EC2・ECR）・Terraform |
+| 公開 | Docker（画面とサーバーを1つの jar にまとめる）・Render・AWS（CloudFront・EC2・ECR）・Terraform |
 
 それぞれのバージョンと、それを決めているファイルは [技術スタック選定書の「3.4 使っているバージョン」](docs/tech-stack.md#34-使っているバージョン) にまとめています。技術を選んだ理由は同じ資料の前半にあります。バージョンを上げたときは、3.4 の表だけを直してください。
 
@@ -131,7 +131,7 @@ PR を作ると、GitHub Actions（`.github/workflows/ci.yml`）が上と同じ�
 |---|---|---|
 | 試作版 | GitHub Pages（`main` ブランチのルート） | `main` にマージすると数分で反映される |
 | サーバー版 | Render（Docker）＋ Neon（PostgreSQL） | `main` にマージすると Render が `Dockerfile` でビルドし直す |
-| サーバー版 | AWS（EC2・Docker）＋ Neon（PostgreSQL） | `bash infra/scripts/deploy.sh` を手で実行する |
+| サーバー版 | AWS（CloudFront で HTTPS・EC2・Docker）＋ Neon（PostgreSQL）。家の IP からだけ開ける | `bash infra/scripts/deploy.sh` を手で実行する |
 
 手元で公開用のイメージを作るときは `docker build -t taskboard:local .` を実行します。Neon と Render の設定手順は [公開手順書](docs/deploy.md) に、AWS の構成と運用は [インフラ構成書](docs/infra.md) にまとめています。
 
