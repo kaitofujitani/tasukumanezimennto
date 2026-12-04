@@ -1,5 +1,5 @@
 #!/bin/bash
-# Mac で動かす：イメージを作って ECR に送り、EC2 でアプリを起動し直す（docs/deploy-aws.md の 8章）
+# Mac で動かす：イメージを作って ECR に送り、EC2 でアプリを起動し直す（docs/infra.md）
 # 使い方：リポジトリのルートで bash infra/scripts/deploy.sh
 # 前もって：aws login、Docker Desktop の起動、EC2 の起動、Parameter Store への接続情報の登録
 set -euo pipefail

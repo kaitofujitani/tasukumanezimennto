@@ -1,6 +1,6 @@
 ---
 name: quality-review
-description: このリポジトリの画面（frontend/・React）とサーバー（backend/・Spring Boot）の品質をレビューする。要件定義書・機能仕様書・画面設計書と実装の食い違い、React・Spring Boot の決まった書き方から外れているところ、アクセシビリティ、セキュリティ、自動チェック（lint・Checkstyle・Error Prone・テスト）を、決まった観点で確かめて指摘する。「品質チェックして」「レビューして」「全体を見直して」「資料と実装が合っているか確かめて」「デファクトスタンダードから外れていないか」「PR を出す前に確認して」と言われたときは、言い方が違っても必ずこのスキルを使う。
+description: このリポジトリの画面（frontend/・React）とサーバー（backend/・Spring Boot）と AWS の環境（infra/・Terraform）の品質をレビューする。要件定義書・機能仕様書・画面設計書と実装の食い違い、React・Spring Boot の決まった書き方から外れているところ、アクセシビリティ、セキュリティ、Terraform の書き方と AWS の設定（最小権限・開けるポート・秘密の値・料金）、自動チェック（lint・Checkstyle・Error Prone・テスト・terraform fmt / validate）を、決まった観点で確かめて指摘する。「品質チェックして」「レビューして」「全体を見直して」「資料と実装が合っているか確かめて」「デファクトスタンダードから外れていないか」「PR を出す前に確認して」「Terraform をチェックして」「インフラを見直して」と言われたときは、言い方が違っても必ずこのスキルを使う。
 ---
 
 # 品質レビュー（/quality-review）
@@ -10,7 +10,7 @@ description: このリポジトリの画面（frontend/・React）とサーバ�
 
 ## 進め方
 
-1. **範囲を決める**: 指定がなければ、画面（`frontend/`）とサーバー（`backend/`）の全体と、`docs/` の要件定義書・機能仕様書・画面設計書を見る。PR のレビューなら、その差分と関係する資料だけを見る
+1. **範囲を決める**: 指定がなければ、画面（`frontend/`）とサーバー（`backend/`）と AWS の環境（`infra/`）の全体と、`docs/` の要件定義書・機能仕様書・画面設計書・インフラ構成書（`docs/infra.md`）を見る。PR のレビューなら、その差分と関係する資料だけを見る
 2. **自動チェックを流す**（「自動チェック」の節）。失敗したものは、そのまま指摘に入れる
 3. **観点ごとに読む**（「観点」の節）。資料は先に読み、実装と照らし合わせる
 4. **指摘をまとめる**（「報告のしかた」の節）
@@ -26,6 +26,12 @@ description: このリポジトリの画面（frontend/・React）とサーバ�
 | 画面 | `cd frontend && npm test` | Vitest + React Testing Library |
 | 画面 | `cd frontend && npm run build` | 型チェックとビルド |
 | サーバー | `cd backend && ./gradlew check` | Checkstyle（`config/checkstyle/checkstyle.xml`）・Error Prone（コンパイルのたび）・テスト（Testcontainers。Docker が必要） |
+| AWS | `terraform -chdir=infra fmt -check -recursive -diff` | Terraform の書式。ずれていれば差分が出て失敗する |
+| AWS | `terraform -chdir=infra validate` | 文法・参照・型・変数のチェック。AWS へのログインはいらない（`infra/.terraform/` がなければ先に `terraform -chdir=infra init -backend=false`） |
+| AWS | `for f in infra/scripts/*.sh; do bash -n "$f"; done`（`shellcheck` があればそれも） | スクリプトの文法 |
+| AWS（任意） | `terraform -chdir=infra plan -lock=false` | 今の AWS と食い違いがないか（`No changes.` になるか）。`aws login` が必要。見るだけのコマンドだが、結果に IP などが出るので PR には貼らない。ログインしていなければ「確かめていない」と書く |
+
+Terraform のチェックは、今は CI（GitHub Actions）では動かしていない。レビューのたびに手元で流す。`terraform apply`・`destroy` はレビューでは実行しない（`docs/infra.md` の「AI に任せるときの決まり」）。
 
 lint の指摘を `oxlint-disable` で黙らせるのは、ほかに方法がないときだけにし、理由をコメントで残す（例: Firefox は `<button>` をドラッグできないので、カードは `div role="button"` にしている）。
 
@@ -81,7 +87,22 @@ lint の指摘を `oxlint-disable` で黙らせるのは、ほかに方法がな
 - **意味に合った要素を使う**: まとまりには `fieldset` と `legend`、押せるものは `button`。やむをえず `role` で代えるときは理由を残す
 - ボタンの中にボタンを入れない（カードの「×」は、開く部分の隣に置く）
 
-### 6. 見た目の境目・細かい落とし穴
+### 6. Terraform と AWS の設定（`infra/`）
+
+`docs/infra.md`（インフラ構成書）を先に読み、`.tf` とスクリプトを照らし合わせる。
+
+- **資料と実装の食い違い**: 構成図・「使っているものと主な設定」・ディレクトリ構成が `.tf` と合っているか。資料に細かい値（台数・容量など）を書き写していないか（値は `.tf` を正とし、資料は要点だけにする）。`.tf` やスクリプトのコメントにある資料への参照が切れていないか
+- **秘密の値**: パスワード・アクセスキーを `.tf`・`*.tfvars`・スクリプトに書いていないか。秘密の値は Parameter Store（SecureString）か `TF_VAR_…` で渡し、変数には `sensitive = true` を付ける。Terraform で秘密の値を作ると state に残るので、作らない
+- **Git に入れないもの**: `.gitignore` に `.terraform/`・`*.tfstate`・`*.tfstate.*`・`*.tfvars`・`*.tfplan` があり、`git ls-files infra` にそれらが出てこないか。逆に `.terraform.lock.hcl` は入っているか
+- **開けるポート**: セキュリティグループの `ingress` が必要なポートだけか。`0.0.0.0/0` から受けていないか（受けるなら理由が資料にあるか）。22 番（SSH）を開けていないか（中に入るのは Session Manager）。変数の `validation` で危ない値を止めているか
+- **最小権限**: IAM ロールに付けるポリシーが必要なものだけか（`*Full*`・`AdministratorAccess`・`"Action": "*"` がないか）。ロールを使えるもの（`assume_role_policy`）が絞られているか
+- **EC2 の守り**: メタデータは IMDSv2 だけ（`http_tokens = "required"`）か。ディスクは暗号化しているか。`user_data` に秘密の値を書いていないか（`user_data` はコンソールなどから読める）
+- **料金**: NAT Gateway・ロードバランサー・RDS など、月に数十ドルかかるものを足していないか。足すなら資料の料金の目安と支出上限（月20ドル）を見直したか。インスタンスの大きさは変数の `validation` で絞っているか
+- **Terraform の決まった書き方**: `required_version` と `required_providers` で版を決めているか。共通のタグは `default_tags` で付けているか。名前は `var.project` から作り、同じ値をあちこちに直接書いていないか。`lifecycle` の `ignore_changes`・`force_delete` などを使うときは、理由をコメントに書いているか。`output` に `description` があるか
+- **スクリプト**（`infra/scripts/`）: `set -euo pipefail` があるか。秘密の値を扱うところで `set -x` を使ったり、`echo` で値を出したりしていないか。秘密の値を書くファイルは `umask 077` などで本人だけが読めるようにしているか。リージョン・アカウント ID などを直接書いているときは、`.tf` の値と食い違っていないか（できれば `terraform output` から読む）
+- **壊すと戻せない操作**: `destroy`・`-replace`・`force_delete` が関わる変更は、消えるもの（データ・イメージ）が資料に書いてあるか
+
+### 7. 見た目の境目・細かい落とし穴
 
 - **Tailwind の `max-[N]` は「N 未満」**: 設計書が「720px 以下」なら `max-[721px]` と書く（#74）。ビルドした CSS（`frontend/dist/assets/*.css`）の `@media` で実際の条件を確かめる
 - 画面の文言（日本語）が、画面設計書の文言と一字一句そろっているか（「進行中」「作業中」のような揺れ）

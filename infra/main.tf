@@ -1,5 +1,5 @@
-# Terraform と AWS プロバイダーの設定（docs/deploy-aws.md の 6章）
-# AWS へのログインは aws login で済ませておく（同 5章）。このファイルに認証情報は書かない
+# Terraform と AWS プロバイダーの設定（docs/infra.md）
+# AWS へのログインは aws login で済ませておく（同 6章）。このファイルに認証情報は書かない
 
 terraform {
   required_version = ">= 1.10"

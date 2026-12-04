@@ -43,7 +43,7 @@
 | | Gradle（ビルドツール） |
 | データベース | PostgreSQL（開発は Docker、本番は Neon） |
 | 開発ツール | Node.js・npm（パッケージ管理）・Git・GitHub |
-| 公開 | Docker（画面とサーバーを1つの jar にまとめる）・Render |
+| 公開 | Docker（画面とサーバーを1つの jar にまとめる）・Render・AWS（EC2・ECR）・Terraform |
 
 それぞれのバージョンと、それを決めているファイルは [技術スタック選定書の「3.4 使っているバージョン」](docs/tech-stack.md#34-使っているバージョン) にまとめています。技術を選んだ理由は同じ資料の前半にあります。バージョンを上げたときは、3.4 の表だけを直してください。
 
@@ -57,6 +57,7 @@
 ├── frontend/      サーバー版の画面（React + TypeScript + Vite）
 ├── backend/       サーバー版のサーバー（Java + Spring Boot）と開発用 DB の設定
 ├── Dockerfile     公開用のイメージを作る（画面とサーバーを1つにまとめる）
+├── infra/         AWS の環境を作る Terraform と、公開用のスクリプト
 └── docs/          要件定義書・設計資料（images/ に README の画面の画像）
 ```
 
@@ -130,8 +131,9 @@ PR を作ると、GitHub Actions（`.github/workflows/ci.yml`）が上と同じ�
 |---|---|---|
 | 試作版 | GitHub Pages（`main` ブランチのルート） | `main` にマージすると数分で反映される |
 | サーバー版 | Render（Docker）＋ Neon（PostgreSQL） | `main` にマージすると Render が `Dockerfile` でビルドし直す |
+| サーバー版 | AWS（EC2・Docker）＋ Neon（PostgreSQL） | `bash infra/scripts/deploy.sh` を手で実行する |
 
-手元で公開用のイメージを作るときは `docker build -t taskboard:local .` を実行します。Neon と Render の設定手順は [公開手順書](docs/deploy.md) にまとめています。
+手元で公開用のイメージを作るときは `docker build -t taskboard:local .` を実行します。Neon と Render の設定手順は [公開手順書](docs/deploy.md) に、AWS の構成と運用は [インフラ構成書](docs/infra.md) にまとめています。
 
 ## 資料
 
@@ -146,6 +148,7 @@ PR を作ると、GitHub Actions（`.github/workflows/ci.yml`）が上と同じ�
 | [API設計書](docs/api.md) | サーバーの構成、API の一覧と詳細、ログインの仕組み |
 | [技術スタック選定書](docs/tech-stack.md) | 使う技術と選んだ理由、使っているバージョン |
 | [公開手順書](docs/deploy.md) | Neon と Render の設定手順、公開後の確認 |
+| [インフラ構成書](docs/infra.md) | AWS の構成図、主な設定、`infra/` の構成、運用のコマンド |
 
 ## 開発の進め方
 
