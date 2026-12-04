@@ -55,6 +55,13 @@ resource "aws_iam_role_policy_attachment" "ssm" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
+# ECR からイメージを読む（pull する）権限。書き込み（push）はできない
+# なお、Parameter Store の値を読む権限（ssm:GetParameters）は、上の AmazonSSMManagedInstanceCore に入っている
+resource "aws_iam_role_policy_attachment" "ecr_read" {
+  role       = aws_iam_role.ec2.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly"
+}
+
 # EC2 にロールを渡すための入れ物
 resource "aws_iam_instance_profile" "ec2" {
   name = "${var.project}-ec2"
