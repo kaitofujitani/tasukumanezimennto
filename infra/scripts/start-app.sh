@@ -1,11 +1,13 @@
 #!/bin/bash
 # EC2 の中で root として動かす：アプリのイメージを取ってきて、起動し直す（docs/deploy-aws.md の 8章）
-# deploy.sh が Run Command（aws ssm send-command）で送って実行する。手で動かすときは EC2 の中で sudo bash start-app.sh
+# deploy.sh が Run Command（aws ssm send-command）で、先頭に REPO=〈ECR の URL〉を足して送って実行する。
+# 手で動かすときは EC2 の中で sudo REPO=〈ECR の URL〉 bash start-app.sh（URL は Mac で terraform -chdir=infra output ecr_repository_url）
 # 接続情報は Parameter Store（/taskboard/…、SecureString）から読む。値はログに出さない（set -x を使わない）
 set -euo pipefail
 
-REGION=ap-southeast-2
-REPO=865328310379.dkr.ecr.ap-southeast-2.amazonaws.com/taskboard
+REPO=${REPO:?REPO（ECR の URL）を渡してください。deploy.sh から実行すると自動で渡されます}
+REGION=${REPO#*.dkr.ecr.}   # URL の「〈アカウント ID〉.dkr.ecr.〈リージョン〉.amazonaws.com/…」からリージョンを取り出す
+REGION=${REGION%%.*}
 ENV_FILE=/etc/taskboard.env
 
 param() {
